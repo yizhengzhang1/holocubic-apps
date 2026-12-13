@@ -54,8 +54,8 @@ TEMPLATE = """<!doctype html>
       <div>
         <p class="kicker zh">棱镜全息动画</p><p class="kicker en">Prism hologram animation</p>
         <h1 id="title"><span class="zh">全息圣诞树</span><span class="en">Holo Xmas Tree</span></h1>
-        <p class="summary zh">纯黑透明底上，一棵会旋转的 3D 粒子圣诞树悬浮在棱镜里：螺旋灯带、闪烁的树顶星、飘落的雪花和不时绽放的烟花。</p>
-        <p class="summary en">A rotating 3D particle Christmas tree floating in the prism on a transparent (pure black) background, with a spiral garland, twinkling star, falling snow and starburst fireworks.</p>
+        <p class="summary zh">纯黑透明底上，一棵会旋转的 3D 粒子圣诞树悬浮在棱镜里：螺旋灯带、闪烁的树顶星、飘落的雪花、不时绽放的烟花，左下角还有时钟。</p>
+        <p class="summary en">A rotating 3D particle Christmas tree floating in the prism on a transparent (pure black) background, with a spiral garland, twinkling star, falling snow, starburst fireworks and a clock in the lower-left corner.</p>
       </div>
       <button class="lang-toggle" type="button" data-lang-toggle aria-label="Switch to English">EN</button>
     </section>
@@ -67,12 +67,14 @@ TEMPLATE = """<!doctype html>
           <li><span class="badge">2</span><span><strong>灯带、光环与树顶星</strong><span>灯带绕树五圈，有光点自上而下流动；树底一圈光环；树顶的小八角星带棱镜彩边，不时有亮点旋出或绕圈流回星芯。</span></span></li>
           <li><span class="badge">3</span><span><strong>放射状烟花</strong><span>左右自动轮流绽放，青色为主、夹杂红黄点缀的放射线，受重力自然下垂后闪烁熄灭。</span></span></li>
           <li><span class="badge">4</span><span><strong>六角雪花</strong><span>大中小三档像素雪花近大远小、近快远慢地飘落。</span></span></li>
+          <li><span class="badge">5</span><span><strong>角落时钟</strong><span>左下角两行青色小字：上行 24 小时制时分，冒号每秒闪一下；下行日期，如 DEC 13 SUN。联网后按系统时区经 NTP 自动对时，对时前显示 --:--。</span></span></li>
         </ul>
         <ul class="list en">
           <li><span class="badge">1</span><span><strong>3D particle tree</strong><span>600 colored dots form a slowly rotating cone; the back side dims and dots twinkle white.</span></span></li>
           <li><span class="badge">2</span><span><strong>Garland, ring and star</strong><span>A spiral garland wraps the tree with a light pulse flowing down; a ring circles the base; the small eight-point top star has prism-colored fringes, with sparkles that spin out or circle back into its core.</span></span></li>
           <li><span class="badge">3</span><span><strong>Starburst fireworks</strong><span>Launched automatically left and right: mostly cyan rays with red and gold accents, drooping under gravity before they sparkle out.</span></span></li>
           <li><span class="badge">4</span><span><strong>Hexagonal snow</strong><span>Three sizes of pixel snowflakes drift down with parallax.</span></span></li>
+          <li><span class="badge">5</span><span><strong>Corner clock</strong><span>Two small cyan lines in the lower-left corner: 24-hour time with a blinking colon, and the date such as DEC 13 SUN. Syncs over NTP in the system time zone once online; shows --:-- until then.</span></span></li>
         </ul>
       </section>
       <section class="panel" aria-labelledby="info-title">

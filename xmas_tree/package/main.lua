@@ -1,5 +1,5 @@
 -- Holo Xmas Tree 全息圣诞树
--- 分光棱镜全息圣诞树：旋转的 3D 粒子树、螺旋灯带、树顶星、翻飞的雪花和放射状烟花。
+-- 分光棱镜全息圣诞树：旋转的 3D 粒子树、螺旋灯带、树顶星、翻飞的雪花、放射状烟花和左下角时钟。
 -- 棱镜只反射发光的像素，黑色像素看起来就是透明的，所以底色固定纯黑 0x000000，
 -- 不画任何暗灰底、渐变或大面积光晕。
 -- 渲染：单张全屏 canvas 立即模式逐帧重绘。设备实测（固件 1.213，Lua 5.5，32 位整数）：
@@ -14,7 +14,7 @@ if previous and previous.stop then
 end
 
 local APP = {
-  VERSION = "1.4.0",
+  VERSION = "1.5.0",
   APP_DIR = "/sd/apps/xmas_tree",
   running = true,
   timers = {},
@@ -1102,6 +1102,212 @@ local function draw_fireworks()
   end
 end
 
+-- ---------------------------------------------------------------- clock
+-- 独立函数作用域：主 chunk 的局部变量已接近 Lua 的 200 个上限
+local CLOCK = (function()
+  -- 左下角两行：上行时分（20 号字，时、分各以固定中心居中，冒号每秒亮 0.5 s），下行贴底边日期 DEC 13 SUN（12 号字），
+  -- 青色字加 1px 暗青描边。每帧直接把字画进主 canvas（设备实测每次 draw_text ≈ 40us，全部 20 次 ≈ 0.8ms）。
+  -- 不用离屏 canvas 贴图：固件 1.213 所有 { canvas_id = ... } 源共用一个图像缓存槽，
+  -- 第二张起都会画成第一张 canvas 的像素；transform 拷贝又不认黑色透明键。
+  local lv_canvas_text_fn = rawget(_G, "lv_canvas_draw_text")
+  local ALIGN_CENTER = rawget(_G, "LV_TEXT_ALIGN_CENTER") or 1
+  local ALIGN_LEFT = rawget(_G, "LV_TEXT_ALIGN_LEFT") or 0
+  -- 固件 1.213 没有 os 库；time.get() 返回 (秒, 微秒)，秒变化时刷新文字，微秒决定冒号亮灭
+  local time_mod0 = rawget(_G, "time")
+  local time_get_fn = time_mod0 and time_mod0.get or nil
+
+  local CLOCK_X = 5
+  local TIME_FONT, DATE_FONT = 20, 12
+  local CELL_W, COLON_W = 13, 6           -- 版面格宽：时 26、冒号 6、分 26
+  local PAIR_BOX, COLON_BOX = 34, 12      -- draw_text 的 max_w 是折行宽度，盒子比版面格宽留足余量，中心不变
+  local TIME_Y = SCREEN_H - 38
+  local DATE_Y = SCREEN_H - 17
+  local DATE_W = 90
+  local TIME_COLOR, TIME_HALO = 0x4CF0E6, 0x0F4A47
+  local DATE_COLOR, DATE_HALO = 0x38B8B0, 0x0B3836
+  local BLINK_US = 500000
+  local POLL_FRAMES = 15                  -- 没有 time.get 时每 15 帧读一次本地时间
+  local NTP_SERVER = "ntp.aliyun.com"
+  local NTP_RETRY_FRAMES = math_floor(30000 / TICK_MS)
+  local MONTHS = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" }
+  local WEEKDAYS = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" }
+  local HALO_DX = { 0, -1, 1, 0 }
+  local HALO_DY = { -1, 0, 0, 1 }
+  local HALO_N = #HALO_DX
+
+  -- 绘制项：时、冒号、分、日期；内容变化时只改 text
+  local function item(x, y, w, size, align, color, halo)
+    return { x = x, y = y, w = w, size = size, align = align, color = color, halo = halo, text = "" }
+  end
+  local function centered(center, box)
+    return item(center - box // 2, TIME_Y, box, TIME_FONT, ALIGN_CENTER, TIME_COLOR, TIME_HALO)
+  end
+  local ITEMS = {
+    centered(CLOCK_X + CELL_W, PAIR_BOX),
+    centered(CLOCK_X + 2 * CELL_W + COLON_W // 2, COLON_BOX),
+    centered(CLOCK_X + 3 * CELL_W + COLON_W, PAIR_BOX),
+    item(CLOCK_X, DATE_Y, DATE_W, DATE_FONT, ALIGN_LEFT, DATE_COLOR, DATE_HALO),
+  }
+  local COLON_ITEM, DATE_ITEM = 2, 4
+  ITEMS[COLON_ITEM].text = ":"
+  APP.clock_items = ITEMS
+
+  local clock = {}
+  local dsc = { color = 0, opa = 255, align = ALIGN_CENTER, font_size = TIME_FONT }
+
+  st.clock_ok = false
+  st.clock_valid = false
+  st.clock_hhmm = nil
+  st.clock_date = nil
+  st.clock_colon = true
+
+  local function load_timezone()
+    local tz = "CST-8"
+    local codec = rawget(_G, "sjson") or rawget(_G, "json")
+    local file_mod = rawget(_G, "file")
+    if file_mod and file_mod.getcontents and codec and codec.decode then
+      local ok_read, raw = pcall_fn(file_mod.getcontents, "/sd/apps/settings.json")
+      if ok_read and type(raw) == "string" and #raw > 0 then
+        local ok, cfg = pcall_fn(codec.decode, raw)
+        if ok and type(cfg) == "table" and type(cfg.timezone) == "string" and #cfg.timezone > 0 then
+          tz = cfg.timezone
+        end
+      end
+    end
+    return tz
+  end
+
+  local function ensure_ntp()
+    local time_mod = rawget(_G, "time")
+    if not time_mod then return end
+    if time_mod.ntpenabled then
+      local ok, enabled = pcall_fn(time_mod.ntpenabled)
+      if ok and enabled then return end
+    end
+    if time_mod.initntp then pcall_fn(time_mod.initntp, NTP_SERVER) end
+  end
+
+  local function local_time()
+    local time_mod = rawget(_G, "time")
+    if time_mod and time_mod.getlocal then
+      local ok, t = pcall_fn(time_mod.getlocal)
+      if ok and type(t) == "table" and (tonumber(t.year) or 0) >= 2024 then return t end
+    end
+    return nil
+  end
+
+  -- Zeller：wday 缺失时兜底，1 = SUN
+  local function weekday_of(y, m, d)
+    if m < 3 then y = y - 1; m = m + 12 end
+    local k = y % 100
+    local j = math_floor(y / 100)
+    local h = (d + math_floor(13 * (m + 1) / 5) + k + math_floor(k / 4) + math_floor(j / 4) + 5 * j) % 7
+    return ((h + 6) % 7) + 1
+  end
+
+  local function format_clock(t)
+    local hour, minute = tonumber(t.hour) or 0, tonumber(t.min) or 0
+    local year, mon, day = tonumber(t.year) or 2026, tonumber(t.mon) or 1, tonumber(t.day) or 1
+    local wday = tonumber(t.wday)
+    if not wday or wday < 1 or wday > 7 then wday = weekday_of(year, mon, day) end
+    local digits = string.format("%02d%02d", hour % 24, minute % 60)
+    local date = (MONTHS[mon] or "???") .. " " .. tostring(math_floor(day)) .. " " .. WEEKDAYS[wday]
+    return digits, date
+  end
+  APP.format_clock = format_clock
+
+  local function refresh()
+    local t = local_time()
+    local digits, date = "----", ""
+    if t then
+      digits, date = format_clock(t)
+      clock.sec = tonumber(t.sec) or 0
+    elseif st.frame - (clock.ntp_frame or -NTP_RETRY_FRAMES) >= NTP_RETRY_FRAMES then
+      clock.ntp_frame = st.frame
+      ensure_ntp()
+    end
+    st.clock_valid = t ~= nil
+    if digits ~= st.clock_hhmm then
+      ITEMS[1].text = digits:sub(1, 2)
+      ITEMS[3].text = digits:sub(3, 4)
+      st.clock_hhmm = digits
+    end
+    if date ~= st.clock_date then
+      ITEMS[DATE_ITEM].text = date
+      st.clock_date = date
+    end
+  end
+
+  local function update()
+    if not st.clock_ok then return end
+    local epoch, usec
+    if time_get_fn then
+      local ok, s, u = pcall_fn(time_get_fn)
+      if ok and type(s) == "number" then epoch, usec = s, tonumber(u) end
+    end
+    if epoch then
+      if epoch ~= clock.epoch then
+        clock.epoch = epoch
+        refresh()
+      end
+    elseif st.clock_hhmm == nil or st.frame % POLL_FRAMES == 0 then
+      refresh()
+    end
+    if not st.clock_valid then
+      st.clock_colon = true
+    elseif usec then
+      st.clock_colon = usec < BLINK_US
+    else
+      st.clock_colon = (clock.sec or 0) % 2 == 0
+    end
+  end
+
+  local function build()
+    st.clock_ok = false
+    clock = {}
+    if not lv_canvas_text_fn then
+      warn("clock unavailable: no lv_canvas_draw_text")
+      return
+    end
+    local time_mod = rawget(_G, "time")
+    if time_mod and time_mod.settimezone then pcall_fn(time_mod.settimezone, load_timezone()) end
+    ensure_ntp()
+    clock.ntp_frame = st.frame
+    st.clock_hhmm = nil
+    st.clock_date = nil
+    st.clock_ok = true
+    update()
+  end
+
+  -- 描边是上下左右各偏 1px 的四份暗青字；先画全部描边再画全部正文，描边不会压到旁边的笔画
+  local function draw()
+    local cv, txt, d = canvas, lv_canvas_text_fn, dsc
+    local show_colon = st.clock_colon
+    for k = 1, #ITEMS do
+      local it = ITEMS[k]
+      if it.text ~= "" and (show_colon or k ~= COLON_ITEM) then
+        d.font_size, d.align, d.color = it.size, it.align, it.halo
+        local x, y, w, text = it.x, it.y, it.w, it.text
+        for i = 1, HALO_N do txt(cv, x + HALO_DX[i], y + HALO_DY[i], w, text, d) end
+      end
+    end
+    for k = 1, #ITEMS do
+      local it = ITEMS[k]
+      if it.text ~= "" and (show_colon or k ~= COLON_ITEM) then
+        d.font_size, d.align, d.color = it.size, it.align, it.color
+        txt(cv, it.x, it.y, it.w, it.text, d)
+      end
+    end
+  end
+
+  return {
+    build = build,
+    update = update,
+    draw = draw,
+    reset = function() st.clock_ok = false clock = {} end,
+  }
+end)()
+
 -- ---------------------------------------------------------------- render / tick
 local function render()
   local cv = canvas
@@ -1116,6 +1322,14 @@ local function render()
   draw_glints()
   draw_snow()
   draw_fireworks()
+  if st.clock_ok then
+    -- 时钟出错只关掉时钟，树照常跑
+    local ok, err = pcall_fn(CLOCK.draw)
+    if not ok then
+      st.clock_ok = false
+      record_error("clock", err)
+    end
+  end
   if explicit then
     pcall_fn(lv_canvas_end_fn, cv)
   elseif lv_obj_invalidate_fn then
@@ -1134,6 +1348,12 @@ local function step()
   update_star()
   update_snow()
   update_fireworks()
+  -- 时钟出错只关掉时钟，树照常跑
+  local ok, err = pcall_fn(CLOCK.update)
+  if not ok then
+    st.clock_ok = false
+    record_error("clock", err)
+  end
 end
 
 local function maybe_stop_for_exit()
@@ -1241,6 +1461,7 @@ function APP.stop(reason)
   end
   canvas = nil
   APP.canvas = nil
+  CLOCK.reset()
   -- 热重载时精灵留给新实例复用；其它停止原因（退出、出错、测试）才释放
   if reason ~= "reload" then free_sprites() end
   if rawget(_G, "XMAS_TREE_APP") == APP then
@@ -1294,6 +1515,7 @@ local function start_app()
     seed_random()
     if not init_ui() then error("ui-init-failed") end
     build_sprites(APP.root)
+    CLOCK.build(APP.root)
     build_tree()
     build_garland()
     build_ring()

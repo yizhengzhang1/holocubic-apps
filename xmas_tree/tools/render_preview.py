@@ -5,12 +5,25 @@ Usage (repo root):
   python3 xmas_tree/tools/render_preview.py frames.txt out_dir [scale]
 
 Approximates the firmware canvas: rects are filled boxes, lines are 1px Bresenham,
-sprites are the pixels drawn onto the keyed sprite canvas (black = transparent).
+sprites are the pixels drawn onto the keyed sprite canvas (black = transparent),
+text (clock) uses DejaVu Sans as a stand-in for the firmware's Montserrat.
 """
 import sys
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
+
+FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+_fonts = {}
+
+
+def font(size):
+    if size not in _fonts:
+        try:
+            _fonts[size] = ImageFont.truetype(FONT_PATH, size)
+        except OSError:
+            _fonts[size] = ImageFont.load_default()
+    return _fonts[size]
 
 
 def rgb(c):
@@ -54,9 +67,12 @@ def main():
             current = None
         elif current and tag in "RLI":
             current[1].append((tag, [int(v) for v in parts[1:]]))
+        elif current and tag == "T":
+            current[1].append((tag, [int(v) for v in parts[1:7]] + [" ".join(parts[7:])]))
     for number, ops in frames:
         im = Image.new("RGB", (320, 240), (0, 0, 0))
         px = im.load()
+        draw = ImageDraw.Draw(im)
 
         def put(x, y, c):
             if 0 <= x < 320 and 0 <= y < 240:
@@ -79,6 +95,15 @@ def main():
                 for sx, sy, c in sprites.get(handle, []):
                     if c:
                         put(x + sx, y + sy, rgb(c))
+            elif tag == "T":
+                x, y, w, align, size, c, text = v
+                f = font(size)
+                tw = draw.textlength(text, font=f)
+                if align == 1:
+                    x += (w - tw) / 2
+                elif align == 2:
+                    x += w - tw
+                draw.text((x, y), text, fill=rgb(c), font=f)
         if scale > 1:
             im = im.resize((320 * scale, 240 * scale), Image.NEAREST)
         path = out_dir / f"frame_{number:04d}.png"

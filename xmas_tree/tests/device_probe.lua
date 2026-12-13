@@ -51,7 +51,7 @@ local function finish(reason)
   R.finish_reason = reason
   R.still_running = A ~= nil and A.running == true
   R.last_error = rawget(_G, "XMAS_TREE_LAST_ERROR")
-  R.ok = R.load_ok == true and R.reload_ok == true and R.reload_sprites_reused == true and R.still_running and (R.fps or 0) >= 28 and (R.burst_fps or 0) >= 26
+  R.ok = R.load_ok == true and R.reload_ok == true and R.reload_sprites_reused == true and R.still_running and R.clock_ok == true and (R.fps or 0) >= 28 and (R.burst_fps or 0) >= 26
     and reason == "done"
   R.done = true
   write_report()
@@ -116,6 +116,10 @@ P.timers.poll:alarm(50, tmr.ALARM_AUTO, function()
       R.draw_ms_avg = ms(st.draw_us)
       R.draw_ms_max = ms(st.draw_us_max)
       R.fw_launched = st.fw_launched
+      R.clock_ok = st.clock_ok
+      R.clock_valid = st.clock_valid
+      R.clock_hhmm = st.clock_hhmm
+      R.clock_date = st.clock_date
       R.lua_kb = math.floor(collectgarbage("count"))
       local ok_u, u = pcall(sys.usage)
       if ok_u and type(u) == "table" then R.heap_free = u.heap_free R.cpu0 = u.cpu0 R.cpu1 = u.cpu1 end
